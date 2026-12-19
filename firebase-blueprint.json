@@ -1,0 +1,126 @@
+{
+  "entities": {
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Private user account profile containing PII (email, phone) and RBAC role.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "role": { "type": "string", "enum": ["student", "teacher", "admin"] },
+        "department": { "type": "string", "maxLength": 120 },
+        "identifier": { "type": "string", "maxLength": 64 },
+        "yearOrTitle": { "type": "string", "maxLength": 160 },
+        "bio": { "type": "string", "maxLength": 800 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "officeHours": { "type": "string", "maxLength": 160 },
+        "accountStatus": { "type": "string", "enum": ["active", "suspended"] },
+        "joinedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "name", "email", "role", "department", "accountStatus"]
+    },
+    "UserPublic": {
+      "title": "UserPublic",
+      "description": "Non-PII campus roster entry safe for authenticated directory lookup.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["student", "teacher", "admin"] },
+        "department": { "type": "string", "maxLength": 120 },
+        "identifier": { "type": "string", "maxLength": 64 },
+        "yearOrTitle": { "type": "string", "maxLength": 160 },
+        "accountStatus": { "type": "string", "enum": ["active", "suspended"] }
+      },
+      "required": ["id", "name", "role", "department", "accountStatus"]
+    },
+    "Course": {
+      "title": "Course",
+      "description": "Configurable university course shell.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "orderNumber": { "type": "string", "maxLength": 8 },
+        "title": { "type": "string", "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["Pending Configuration", "Configured", "Active"] }
+      },
+      "required": ["id", "orderNumber", "title", "status"]
+    },
+    "Attendance": {
+      "title": "Attendance",
+      "description": "Immutable-to-student lecture or lab attendance record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "courseId": { "type": "string", "maxLength": 128 },
+        "sessionType": { "type": "string", "enum": ["Lecture", "Lab"] },
+        "date": { "type": "string", "maxLength": 20 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["Present", "Absent", "Late"] }
+      },
+      "required": ["id", "courseId", "sessionType", "date", "studentId", "status"]
+    },
+    "Grade": {
+      "title": "Grade",
+      "description": "Official lecture or lab assessment grade entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "courseId": { "type": "string", "maxLength": 128 },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "assessmentTitle": { "type": "string", "maxLength": 160 },
+        "published": { "type": "boolean" }
+      },
+      "required": ["id", "courseId", "studentId", "assessmentTitle", "published"]
+    },
+    "Complaint": {
+      "title": "Complaint",
+      "description": "Private campus feedback or complaint ticket.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "submittedById": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["Submitted", "In Review", "Resolved"] }
+      },
+      "required": ["id", "title", "submittedById", "status"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Append-only security audit trail record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 160 },
+        "actionType": { "type": "string", "maxLength": 64 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "summary": { "type": "string", "maxLength": 600 }
+      },
+      "required": ["id", "actionType", "actorName", "summary"]
+    }
+  },
+  "firestore": {
+    "/admins/{userId}": { "schema": "UserPublic", "description": "Admin role marker documents." },
+    "/users/{userId}": { "schema": "UserPrivate", "description": "Private user profiles with PII and RBAC role." },
+    "/users_public/{userId}": { "schema": "UserPublic", "description": "Public campus directory entries without PII." },
+    "/courses/{courseId}": { "schema": "Course", "description": "Six configurable CS courses." },
+    "/labs/{labId}": { "schema": "Course", "description": "Linked separate laboratory modules." },
+    "/attendance/{recordId}": { "schema": "Attendance", "description": "Duplicate-safe attendance records." },
+    "/assignments/{assignmentId}": { "schema": "Course", "description": "Lecture and lab assignments." },
+    "/submissions/{submissionId}": { "schema": "Course", "description": "Student coursework submissions." },
+    "/quizzes/{quizId}": { "schema": "Course", "description": "Scheduled course quizzes." },
+    "/grades/{gradeId}": { "schema": "Grade", "description": "Official marks and published results." },
+    "/announcements/{announcementId}": { "schema": "Course", "description": "Campus and course notices." },
+    "/resources/{resourceId}": { "schema": "Course", "description": "Learning material metadata." },
+    "/events/{eventId}": { "schema": "Course", "description": "Campus events and RSVPs." },
+    "/societies/{societyId}": { "schema": "Course", "description": "Student societies and membership rosters." },
+    "/marketplace/{listingId}": { "schema": "Course", "description": "Campus marketplace listings." },
+    "/lostFound/{itemId}": { "schema": "Course", "description": "Lost and found item reports." },
+    "/teammates/{postId}": { "schema": "Course", "description": "Project teammate calls." },
+    "/conversations/{threadId}": { "schema": "Course", "description": "Private participant-only message threads." },
+    "/complaints/{complaintId}": { "schema": "Complaint", "description": "Private complaints and feedback tickets." },
+    "/courseDiscussions/{postId}": { "schema": "Course", "description": "Course discussion posts." },
+    "/auditLogs/{logId}": { "schema": "AuditLog", "description": "Immutable append-only audit log." }
+  }
+}

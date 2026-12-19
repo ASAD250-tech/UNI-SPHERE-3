@@ -1,0 +1,466 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Global Identity & Validation Helpers
+    // ---------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email.lower() == 'mureedbloch678@gmail.com';
+    }
+
+    function isPreApprovedTeacher() {
+      return isVerified() && exists(/databases/$(database)/documents/teacherEmails/$(request.auth.token.email.lower()));
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        isBootstrappedAdmin() ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function userRole() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+    }
+
+    function isTeacher() {
+      return isVerified() && (
+        isAdmin() || (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          userRole() == 'teacher'
+        )
+      );
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBoundedStr(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    // ---------------------------------------------------------
+    // Validation Blueprints
+    // ---------------------------------------------------------
+    function isValidUserPrivate(d) {
+      return d.id is string && d.id.size() <= 128
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 120
+        && d.email is string && d.email.size() <= 200
+        && d.role in ['student', 'teacher', 'admin']
+        && d.department is string && d.department.size() <= 120
+        && d.accountStatus in ['active', 'suspended'];
+    }
+
+    function isValidUserPublic(d) {
+      return d.id is string && d.id.size() <= 128
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 120
+        && d.role in ['student', 'teacher', 'admin']
+        && d.department is string && d.department.size() <= 120
+        && d.accountStatus in ['active', 'suspended'];
+    }
+
+    function isValidCourse(d) {
+      return d.id is string && d.id.size() <= 128
+        && d.orderNumber is string && d.orderNumber.size() <= 8
+        && d.title is string && d.title.size() >= 2 && d.title.size() <= 180
+        && d.status in ['Pending Configuration', 'Configured', 'Active']
+        && d.enrolledStudentIds is list && d.enrolledStudentIds.size() <= 500;
+    }
+
+    function isValidAttendance(d) {
+      return d.id is string && d.id.size() <= 160
+        && d.courseId is string && d.courseId.size() <= 128
+        && d.sessionType in ['Lecture', 'Lab']
+        && d.date is string && d.date.size() <= 20
+        && d.studentId is string && d.studentId.size() <= 128
+        && d.status in ['Present', 'Absent', 'Late'];
+    }
+
+    function isValidGrade(d) {
+      return d.id is string && d.id.size() <= 160
+        && d.courseId is string && d.courseId.size() <= 128
+        && d.studentId is string && d.studentId.size() <= 128
+        && d.assessmentTitle is string && d.assessmentTitle.size() <= 160
+        && d.obtainedMarks is number && d.maxMarks is number && d.maxMarks > 0
+        && d.published is bool;
+    }
+
+    function isValidComplaint(d) {
+      return d.id is string && d.id.size() <= 128
+        && d.title is string && d.title.size() >= 3 && d.title.size() <= 200
+        && d.submittedById is string && d.submittedById.size() <= 128
+        && d.status in ['Submitted', 'In Review', 'Resolved'];
+    }
+
+    // ---------------------------------------------------------
+    // Admins Marker Collection
+    // ---------------------------------------------------------
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if isValidId(userId) && isAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // Pre-Approved Teacher Emails Allowlist (Admin-managed)
+    // ---------------------------------------------------------
+    match /teacherEmails/{emailId} {
+      allow get: if isVerified() && (isAdmin() || request.auth.token.email.lower() == emailId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin()
+        && incoming().email is string
+        && incoming().email.lower() == emailId
+        && incoming().email.size() <= 200;
+      allow delete: if isAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // Private User Profiles (Strict PII & RBAC Isolation)
+    // ---------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isValidId(userId)
+        && isVerified()
+        && isValidUserPrivate(incoming())
+        && incoming().id == userId
+        && (
+          isAdmin() ||
+          (isOwner(userId) && isBootstrappedAdmin() && incoming().role == 'admin') ||
+          (isOwner(userId) && isPreApprovedTeacher() && incoming().role == 'teacher' && incoming().accountStatus == 'active') ||
+          (isOwner(userId) && incoming().role == 'student' && incoming().accountStatus == 'active')
+        );
+
+      allow update: if isValidId(userId)
+        && isVerified()
+        && isValidUserPrivate(incoming())
+        && incoming().id == existing().id
+        && incoming().email == existing().email
+        && (
+          isAdmin() ||
+          (
+            isOwner(userId)
+            && isPreApprovedTeacher()
+            && existing().role == 'student'
+            && incoming().role == 'teacher'
+            && incoming().accountStatus == existing().accountStatus
+          ) ||
+          (
+            isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().accountStatus == existing().accountStatus
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'department', 'identifier', 'yearOrTitle', 'bio', 'skills', 'officeHours', 'phone', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // Non-PII Campus Directory (Safe Roster Lookup)
+    // ---------------------------------------------------------
+    match /users_public/{userId} {
+      allow get: if isValidId(userId) && isSignedIn();
+      allow list: if isSignedIn();
+
+      allow create: if isValidId(userId)
+        && isVerified()
+        && isValidUserPublic(incoming())
+        && incoming().id == userId
+        && (
+          isAdmin() ||
+          (isOwner(userId) && isBootstrappedAdmin() && incoming().role == 'admin') ||
+          (isOwner(userId) && isPreApprovedTeacher() && incoming().role == 'teacher') ||
+          (isOwner(userId) && incoming().role == 'student')
+        );
+
+      allow update: if isValidId(userId)
+        && isVerified()
+        && isValidUserPublic(incoming())
+        && (
+          isAdmin() ||
+          (
+            isOwner(userId)
+            && isPreApprovedTeacher()
+            && existing().role == 'student'
+            && incoming().role == 'teacher'
+            && incoming().accountStatus == existing().accountStatus
+          ) ||
+          (
+            isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().accountStatus == existing().accountStatus
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'department', 'identifier', 'yearOrTitle', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // Academic Courses & Separate Labs
+    // ---------------------------------------------------------
+    match /courses/{courseId} {
+      allow get: if isValidId(courseId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create, delete: if isValidId(courseId) && isAdmin();
+      allow update: if isValidId(courseId) && isValidCourse(incoming()) && (
+        isAdmin() ||
+        (isTeacher() && existing().instructorId == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['description', 'syllabusSummary', 'scheduleNote', 'updatedAt']))
+      );
+    }
+
+    match /labs/{labId} {
+      allow get: if isValidId(labId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create, delete: if isValidId(labId) && isAdmin();
+      allow update: if isValidId(labId) && (
+        isAdmin() ||
+        (isTeacher() && existing().instructorId == request.auth.uid)
+      );
+    }
+
+    // ---------------------------------------------------------
+    // Departments, Semesters & User Preferences
+    // ---------------------------------------------------------
+    match /departments/{deptId} {
+      allow get, list: if isSignedIn();
+      allow create, update, delete: if isValidId(deptId) && isAdmin();
+    }
+
+    match /semesters/{semId} {
+      allow get, list: if isSignedIn();
+      allow create, update, delete: if isValidId(semId) && isAdmin();
+    }
+
+    match /settings/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow create, update: if isValidId(userId) && isVerified() && isOwner(userId);
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // Attendance (Students read own ONLY; never write)
+    // ---------------------------------------------------------
+    match /attendance/{recordId} {
+      allow get: if isValidId(recordId) && isSignedIn() && (isAdmin() || isTeacher() || existing().studentId == request.auth.uid);
+      allow list: if isSignedIn() && (isAdmin() || isTeacher() || resource.data.studentId == request.auth.uid);
+      allow create, update: if isValidId(recordId) && isTeacher() && isValidAttendance(incoming());
+      allow delete: if isValidId(recordId) && isAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // Assignments, Submissions & Quizzes
+    // ---------------------------------------------------------
+    match /assignments/{assignmentId} {
+      allow get: if isValidId(assignmentId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create, update: if isValidId(assignmentId) && isTeacher();
+      allow delete: if isValidId(assignmentId) && (isAdmin() || (isTeacher() && existing().createdById == request.auth.uid));
+    }
+
+    match /submissions/{submissionId} {
+      allow get: if isValidId(submissionId) && isSignedIn() && (isAdmin() || isTeacher() || existing().studentId == request.auth.uid);
+      allow list: if isSignedIn() && (isAdmin() || isTeacher() || resource.data.studentId == request.auth.uid);
+      allow create: if isValidId(submissionId) && isVerified()
+        && incoming().studentId == request.auth.uid
+        && incoming().obtainedMarks == null
+        && incoming().status == 'Submitted';
+      allow update: if isValidId(submissionId) && isVerified() && (
+        isTeacher() ||
+        (existing().studentId == request.auth.uid
+          && existing().status == 'Submitted'
+          && incoming().obtainedMarks == null
+          && incoming().status == 'Submitted'
+          && incoming().diff(existing()).affectedKeys().hasOnly(['fileName', 'notes', 'submittedAt']))
+      );
+      allow delete: if isValidId(submissionId) && isAdmin();
+    }
+
+    match /quizzes/{quizId} {
+      allow get: if isValidId(quizId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create, update, delete: if isValidId(quizId) && isTeacher();
+    }
+
+    // ---------------------------------------------------------
+    // Grades (Students read ONLY own published marks)
+    // ---------------------------------------------------------
+    match /grades/{gradeId} {
+      allow get: if isValidId(gradeId) && isSignedIn() && (
+        isAdmin() || isTeacher() ||
+        (existing().studentId == request.auth.uid && existing().published == true)
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() || isTeacher() ||
+        (resource.data.studentId == request.auth.uid && resource.data.published == true)
+      );
+      allow create, update: if isValidId(gradeId) && isTeacher() && isValidGrade(incoming());
+      allow delete: if isValidId(gradeId) && isAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // Announcements, Resources & Course Discussions
+    // ---------------------------------------------------------
+    match /announcements/{announcementId} {
+      allow get: if isValidId(announcementId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create, update: if isValidId(announcementId) && isTeacher();
+      allow delete: if isValidId(announcementId) && (isAdmin() || (isTeacher() && existing().authorId == request.auth.uid));
+    }
+
+    match /resources/{resourceId} {
+      allow get: if isValidId(resourceId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if isValidId(resourceId) && isVerified() && incoming().uploadedById == request.auth.uid;
+      allow update: if isValidId(resourceId) && isVerified() && (
+        isAdmin() || existing().uploadedById == request.auth.uid ||
+        (incoming().diff(existing()).affectedKeys().hasOnly(['downloads']) && incoming().downloads is number)
+      );
+      allow delete: if isValidId(resourceId) && isVerified() && (isAdmin() || existing().uploadedById == request.auth.uid);
+    }
+
+    match /courseDiscussions/{postId} {
+      allow get: if isValidId(postId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if isValidId(postId) && isVerified() && incoming().authorId == request.auth.uid;
+      allow delete: if isValidId(postId) && isVerified() && (isAdmin() || existing().authorId == request.auth.uid);
+    }
+
+    // ---------------------------------------------------------
+    // Campus Community Modules
+    // ---------------------------------------------------------
+    match /events/{eventId} {
+      allow get: if isValidId(eventId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if isValidId(eventId) && isVerified();
+      allow update: if isValidId(eventId) && isVerified() && (
+        isAdmin() || isTeacher() ||
+        incoming().diff(existing()).affectedKeys().hasOnly(['rsvpUserIds'])
+      );
+      allow delete: if isValidId(eventId) && isAdmin();
+    }
+
+    match /societies/{societyId} {
+      allow get: if isValidId(societyId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create, delete: if isValidId(societyId) && isAdmin();
+      allow update: if isValidId(societyId) && isVerified() && (
+        isAdmin() || incoming().diff(existing()).affectedKeys().hasOnly(['memberIds'])
+      );
+    }
+
+    match /marketplace/{listingId} {
+      allow get: if isValidId(listingId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if isValidId(listingId) && isVerified() && incoming().sellerId == request.auth.uid;
+      allow update: if isValidId(listingId) && isVerified() && (
+        isAdmin() || existing().sellerId == request.auth.uid ||
+        incoming().diff(existing()).affectedKeys().hasOnly(['reported'])
+      );
+      allow delete: if isValidId(listingId) && isVerified() && (isAdmin() || existing().sellerId == request.auth.uid);
+    }
+
+    match /lostFound/{itemId} {
+      allow get: if isValidId(itemId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if isValidId(itemId) && isVerified() && incoming().reporterId == request.auth.uid;
+      allow update, delete: if isValidId(itemId) && isVerified() && (isAdmin() || existing().reporterId == request.auth.uid);
+    }
+
+    match /teammates/{postId} {
+      allow get: if isValidId(postId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if isValidId(postId) && isVerified() && incoming().authorId == request.auth.uid;
+      allow update: if isValidId(postId) && isVerified() && (
+        isAdmin() || existing().authorId == request.auth.uid ||
+        incoming().diff(existing()).affectedKeys().hasOnly(['applicantIds'])
+      );
+      allow delete: if isValidId(postId) && isVerified() && (isAdmin() || existing().authorId == request.auth.uid);
+    }
+
+    // ---------------------------------------------------------
+    // Private Messaging (Participants Only)
+    // ---------------------------------------------------------
+    match /conversations/{threadId} {
+      allow get: if isValidId(threadId) && isSignedIn() && (isAdmin() || request.auth.uid in existing().participantIds);
+      allow list: if isSignedIn() && (isAdmin() || request.auth.uid in resource.data.participantIds);
+      allow create: if isValidId(threadId) && isVerified()
+        && incoming().participantIds is list
+        && incoming().participantIds.size() <= 10
+        && request.auth.uid in incoming().participantIds;
+      allow update: if isValidId(threadId) && isVerified()
+        && (isAdmin() || request.auth.uid in existing().participantIds)
+        && incoming().participantIds == existing().participantIds;
+      allow delete: if isValidId(threadId) && isAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // Private Complaints & Feedback
+    // ---------------------------------------------------------
+    match /complaints/{complaintId} {
+      allow get: if isValidId(complaintId) && isSignedIn() && (isAdmin() || existing().submittedById == request.auth.uid);
+      allow list: if isSignedIn() && (isAdmin() || resource.data.submittedById == request.auth.uid);
+      allow create: if isValidId(complaintId) && isVerified()
+        && isValidComplaint(incoming())
+        && incoming().submittedById == request.auth.uid
+        && incoming().status == 'Submitted';
+      allow update, delete: if isValidId(complaintId) && isAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // Append-Only Audit Logs
+    // ---------------------------------------------------------
+    match /auditLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(logId) && isTeacher();
+      allow update, delete: if false;
+    }
+
+    // ---------------------------------------------------------
+    // User-Scoped Notifications
+    // ---------------------------------------------------------
+    match /notifications/{notifId} {
+      allow get: if isValidId(notifId) && isSignedIn() && (isAdmin() || existing().userId == request.auth.uid);
+      allow list: if isSignedIn() && (isAdmin() || resource.data.userId == request.auth.uid);
+      allow create: if isValidId(notifId) && isTeacher();
+      allow update: if isValidId(notifId) && isVerified()
+        && (isAdmin() || existing().userId == request.auth.uid)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+      allow delete: if isValidId(notifId) && isAdmin();
+    }
+  }
+}

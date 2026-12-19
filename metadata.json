@@ -1,0 +1,6 @@
+{
+  "name": "UNI SPHERE",
+  "description": "A centralized university community platform connecting students, teachers, and administrators across announcements, resources, events, societies, marketplace, and campus communication.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
